@@ -206,6 +206,13 @@ if [ ! -f "$REAL_HOME/.config/howdy/config.ini" ]; then
 	install -d -m755 "$REAL_HOME/.config/howdy"
 	install -m644 "$REPO_DIR/howdy/user-config.example.ini" \
 		"$REAL_HOME/.config/howdy/config.ini"
+	if [ "$CAM_MODE" = ir ]; then
+		# The example ships the RGB threshold (90); the IR feed is well
+		# lit by the strobe, so align the user override with the system
+		# IR value so it does not shadow the IR tuning above.
+		sed -i 's|^dark_threshold = .*|dark_threshold = 60|' \
+			"$REAL_HOME/.config/howdy/config.ini"
+	fi
 	chown -R "$REAL_USER":"$REAL_USER" "$REAL_HOME/.config/howdy"
 fi
 
@@ -232,6 +239,9 @@ rm -rf /usr/lib/security/howdy/__pycache__ /usr/lib/security/howdy/cli/__pycache
 # in dim rooms, IR strobe frames are well lit but the unilluminated
 # background stays dark (~40% of pixels), so a high threshold tolerates
 # that while still skipping genuinely unlit frames.
+# Snapshot the pristine config before any installer seds touch it, so the
+# backup can actually restore the pre-install configuration.
+cp -a /usr/lib/security/howdy/config.ini "/usr/lib/security/howdy/config.ini.bak.$TS"
 if [ "$CAM_MODE" = ir ]; then
 	sed -i 's|^dark_threshold = .*|dark_threshold = 60|' /usr/lib/security/howdy/config.ini
 	# dlib encodings on noisy IR frames (5-landmark predictor) have
@@ -246,7 +256,6 @@ else
 fi
 
 echo ">> Pointing howdy at the loopback device..."
-cp -a /usr/lib/security/howdy/config.ini "/usr/lib/security/howdy/config.ini.bak.$TS"
 sed -i 's|^device_path = .*|device_path = /dev/video20|' /usr/lib/security/howdy/config.ini
 
 # --------------------------------------------------------------- sudo PAM
@@ -262,9 +271,11 @@ p = Path('/etc/pam.d/sudo')
 text = p.read_text()
 if text.startswith('#%PAM-1.0'):
     parts = text.split('\n', 1)
-    new = parts[0] + '\n' + line + (parts[1] if len(parts) > 1 else '')
+    # split() strips the delimiter, so rejoin it or the inserted line
+    # ends up concatenated with the first real directive.
+    new = parts[0] + '\n' + line + '\n' + parts[1] if len(parts) > 1 else parts[0] + '\n' + line
 else:
-    new = line + text
+    new = line + '\n' + text
 p.write_text(new)
 PY
 fi
@@ -282,9 +293,11 @@ p = Path('/etc/pam.d/omarchy-lock-password')
 text = p.read_text()
 if text.startswith('#%PAM-1.0'):
     parts = text.split('\n', 1)
-    new = parts[0] + '\n' + line + (parts[1] if len(parts) > 1 else '')
+    # split() strips the delimiter, so rejoin it or the inserted line
+    # ends up concatenated with the first real directive.
+    new = parts[0] + '\n' + line + '\n' + parts[1] if len(parts) > 1 else parts[0] + '\n' + line
 else:
-    new = line + text
+    new = line + '\n' + text
 p.write_text(new)
 PY
 fi

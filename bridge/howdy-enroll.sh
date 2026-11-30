@@ -11,12 +11,12 @@ REAL_USER="${SUDO_USER:-$(id -un 1000 2>/dev/null || echo '')}"
 [ -n "$REAL_USER" ] || { echo "Cannot determine invoking user." >&2; exit 1; }
 
 MACHINE=--machine="$REAL_USER@.host"
-systemctl --user "$MACHINE" start howdy-camera-bridge.service
-
 cleanup() {
 	systemctl --user "$MACHINE" stop howdy-camera-bridge.service 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
+
+systemctl --user "$MACHINE" start howdy-camera-bridge.service
 
 # Bridge needs ~1.5s (libcamera warmup) before the first usable frames
 sleep 2
