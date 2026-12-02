@@ -38,6 +38,18 @@ echo ">> Restoring packaged pam.py (python2 original) if a backup exists..."
 BAK=$(ls -1t /usr/lib/security/howdy/pam.py.bak.* 2>/dev/null | head -1 || true)
 [ -n "$BAK" ] && cp -a "$BAK" /usr/lib/security/howdy/pam.py && echo "   restored $BAK"
 
+echo ">> Restoring packaged compare.py if a backup exists..."
+BAK=$(ls -1t /usr/lib/security/howdy/compare.py.bak.* 2>/dev/null | head -1 || true)
+[ -n "$BAK" ] && cp -a "$BAK" /usr/lib/security/howdy/compare.py && echo "   restored $BAK"
+
+echo ">> Restoring packaged cli/add.py if a backup exists..."
+BAK=$(ls -1t /usr/lib/security/howdy/cli/add.py.bak.* 2>/dev/null | head -1 || true)
+[ -n "$BAK" ] && cp -a "$BAK" /usr/lib/security/howdy/cli/add.py && echo "   restored $BAK"
+
+echo ">> Removing installed YuNet detector and model..."
+rm -f /usr/lib/security/howdy/yunet_detector.py
+rm -f /usr/lib/security/howdy/dlib-data/yunet.onnx
+
 echo ">> Removing kernel-module config and rule..."
 rm -f /etc/modules-load.d/v4l2loopback.conf
 rm -f /etc/modprobe.d/v4l2loopback.conf
