@@ -164,8 +164,15 @@ chmod 644 /usr/lib/security/howdy/dlib-data/yunet.onnx 2>/dev/null || true
 # cli/add.py: same YuNet preference for enrollment (file not vendored, patch inline)
 ADD_PY=/usr/lib/security/howdy/cli/add.py
 if [ -f "$ADD_PY" ] && ! grep -q yunet_detector "$ADD_PY"; then
+	# Pre-validate the template before touching anything: a Howdy update that
+	# changed add.py must not abort the whole install (set -e) after pam.py,
+	# compare.py, yunet_detector.py, bridge and sudoers were already installed.
+	if ! grep -qF 'use_cnn = config.getboolean("core", "use_cnn", fallback=False)' "$ADD_PY" \
+		|| ! grep -qF 'face_locations = face_detector(gsframe, 1)' "$ADD_PY"; then
+		echo ">> WARNING: add.py template changed; skipping YuNet enrollment patch" >&2
+	else
 	cp -a "$ADD_PY" "$ADD_PY.bak.$TS"
-	python3 - "$ADD_PY" <<'PY'
+	if ! python3 - "$ADD_PY" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
@@ -197,7 +204,16 @@ assert old2 in s, "add.py detection call changed"
 s = s.replace(old2, new2)
 open(p, 'w').write(s)
 PY
-	echo ">> Patched cli/add.py for YuNet detection"
+		then
+			# Patch half-applied (first replace done, second assert fired):
+			# put the pristine template back instead of leaving a broken file.
+			cp -a "$ADD_PY.bak.$TS" "$ADD_PY"
+			rm -f "$ADD_PY.bak.$TS"
+			echo ">> WARNING: add.py template changed mid-patch; restored backup, skipping YuNet enrollment patch" >&2
+		else
+			echo ">> Patched cli/add.py for YuNet detection"
+		fi
+	fi
 fi
 
 # Default per-user override file (the whole point: user-settable settings
@@ -261,7 +277,7 @@ sed -i 's|^device_path = .*|device_path = /dev/video20|' /usr/lib/security/howdy
 # --------------------------------------------------------------- sudo PAM
 echo ">> Wiring Howdy into /etc/pam.d/sudo (face first, password fallback)..."
 cp -a /etc/pam.d/sudo "/etc/pam.d/sudo.bak.$TS"
-LINE='auth\t\tsufficient\tpam_python3.so /lib/security/howdy/pam.py'
+LINE='auth\t\tsufficient\tpam_python3.so /usr/lib/security/howdy/pam.py'
 if ! grep -q 'howdy/pam.py' /etc/pam.d/sudo; then
 	python3 - "$LINE" <<'PY'
 import sys
@@ -283,7 +299,7 @@ fi
 # --------------------------------------------------------------- lock screen
 echo ">> Wiring Howdy into /etc/pam.d/omarchy-lock-password (screen unlock)..."
 cp -a /etc/pam.d/omarchy-lock-password "/etc/pam.d/omarchy-lock-password.bak.$TS"
-LOCK_LINE='auth       sufficient                  pam_python3.so /lib/security/howdy/pam.py'
+LOCK_LINE='auth       sufficient                  pam_python3.so /usr/lib/security/howdy/pam.py'
 if ! grep -q 'howdy/pam.py' /etc/pam.d/omarchy-lock-password; then
 	python3 - "$LOCK_LINE" <<'PY'
 import sys
