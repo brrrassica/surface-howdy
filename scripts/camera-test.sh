@@ -151,8 +151,6 @@ test_af() {
 	: >"$RESULTS"
 	local STEP=$(( (MAX - MIN) / AF_STEPS ))
 	local i f
-	local CAMIDX
-	CAMIDX=$(cam -l 2>/dev/null | awk -F: '/Internal back camera/{gsub(/^ /,"",$1); print $1; exit}')
 	for i in $(seq 0 $AF_STEPS); do
 		f=$(( MIN + i * STEP )); [ $i -eq $AF_STEPS ] && f=$MAX
 		v4l2-ctl -d "$VCM" --set-ctrl=focus_absolute="$f"
