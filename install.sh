@@ -164,11 +164,18 @@ install -m644 "$REPO_DIR/howdy/compare.py" /usr/lib/security/howdy/compare.py
 # YuNet face detector (fast DNN, works on IR frames where dlib fails)
 install -m644 "$REPO_DIR/howdy/yunet_detector.py" /usr/lib/security/howdy/yunet_detector.py
 if [ ! -f /usr/lib/security/howdy/dlib-data/yunet.onnx ]; then
-	curl -sL "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx" \
-		-o /usr/lib/security/howdy/dlib-data/yunet.onnx \
-		&& chmod 644 /usr/lib/security/howdy/dlib-data/yunet.onnx \
-		&& echo ">> Downloaded YuNet face detector model" \
-		|| echo ">> WARNING: could not download yunet.onnx; falling back to dlib detectors" >&2
+	# Download to a temp file and move into place only on success: a failed
+	# curl must not leave a truncated model that blocks re-download.
+	YUNET_TMP=$(mktemp /usr/lib/security/howdy/dlib-data/.yunet.XXXXXX)
+	if curl -fsSL "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx" \
+		-o "$YUNET_TMP" \
+		&& mv "$YUNET_TMP" /usr/lib/security/howdy/dlib-data/yunet.onnx \
+		&& chmod 644 /usr/lib/security/howdy/dlib-data/yunet.onnx; then
+		echo ">> Downloaded YuNet face detector model"
+	else
+		rm -f "$YUNET_TMP"
+		echo ">> WARNING: could not download yunet.onnx; falling back to dlib detectors" >&2
+	fi
 fi
 chmod 644 /usr/lib/security/howdy/dlib-data/yunet.onnx 2>/dev/null || true
 

@@ -84,7 +84,7 @@ fi
 for m in /dev/media*; do
 	[ -c "$m" ] || continue
 	sec "media topology: $m"
-	media-ctl -d "$m" -p 2>&1 >>"$OUT"
+	media-ctl -d "$m" -p >>"$OUT" 2>&1
 done
 
 if [ "$(id -u)" -eq 0 ]; then

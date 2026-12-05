@@ -19,8 +19,30 @@ mkdir -p "$LOG_DIR"
 # Refuse to write through a pre-created symlink in a shared location.
 [ -L "$LOG" ] && rm -f "$LOG"
 
+# Initialize before installing the trap so cleanup never dereferences
+# unset variables under set -u on an early exit/signal.
+FIFO=""
+PRODUCER=""
+
+cleanup() {
+	[ -n "$PRODUCER" ] && {
+		kill "$PRODUCER" 2>/dev/null
+		wait "$PRODUCER" 2>/dev/null
+	}
+	# Only remove a FIFO we actually created.
+	[ -n "$FIFO" ] && rm -f "$FIFO"
+	# Always try to disable the IR sensor link/strobe, even if setup only
+	# partially applied before a failure; `off` is best-effort.
+	sudo -n "$SETUP" off 2>/dev/null
+	echo "bridge: cleaned up $$ $(date +%T)" >> "$LOG"
+}
+# Install the trap before any stateful setup runs so a failure between
+# `setup on` and here cannot leave the camera powered on.
+trap cleanup EXIT INT TERM
+
 # Setup can transiently fail (EBUSY while a previous run's cleanup
-# still holds the device): retry a few times before giving up.
+# still holds the device): retry a few times before giving up. Each
+# attempt may partially enable hardware; cleanup unwinds with `off`.
 ok=0
 for _ in 1 2 3 4 5; do
 	if sudo -n "$SETUP" on; then
@@ -31,27 +53,15 @@ for _ in 1 2 3 4 5; do
 done
 if [ "$ok" != 1 ]; then
 	echo "bridge: setup on failed" >> "$LOG"
+	# Unwind any partially-applied setup explicitly; cleanup will
+	# also run `off` on exit. `off` is best-effort.
+	sudo -n "$SETUP" off 2>/dev/null
 	exit 1
 fi
 echo "bridge: started $$ $(date +%T)" >> "$LOG"
 
 FIFO=$(mktemp -u /tmp/howdy-ir.XXXXXX.fifo)
 mkfifo "$FIFO"
-
-PRODUCER=""
-
-cleanup() {
-	# The trap is installed before PRODUCER is assigned; guard against an
-	# unbound variable under set -u for early exits/signals.
-	[ -n "$PRODUCER" ] && {
-		kill "$PRODUCER" 2>/dev/null
-		wait "$PRODUCER" 2>/dev/null
-	}
-	rm -f "$FIFO"
-	sudo -n "$SETUP" off 2>/dev/null
-	echo "bridge: cleaned up $$ $(date +%T)" >> "$LOG"
-}
-trap cleanup EXIT INT TERM
 
 # Producer: mmap capture from the CIO2 node (it has no read() support),
 # endless stream into the FIFO until killed.
