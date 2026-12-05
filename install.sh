@@ -21,6 +21,9 @@ fi
 REAL_USER="${SUDO_USER:-$(id -un 1000 2>/dev/null || echo '')}"
 [ -n "$REAL_USER" ] || { echo "Cannot determine invoking user (SUDO_USER)."; exit 1; }
 REAL_HOME=$(getent passwd "$REAL_USER" | cut -d: -f6)
+# A failed lookup (SSSD/LDAP hiccup, unknown uid) would otherwise leave
+# REAL_HOME empty and silently create root-owned paths outside any home.
+[ -n "$REAL_HOME" ] || { echo "Cannot determine home directory for user: $REAL_USER" >&2; exit 1; }
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 TS=$(date +%Y%m%d-%H%M%S)
 
@@ -72,6 +75,10 @@ if [ "$CAM_MODE" = rgb ]; then
 	echo "   and lower than IR. Keep your password fallback handy."
 	sleep 2
 fi
+
+# Record the installed camera mode so uninstall.sh knows which
+# mode-specific artifacts (IR bridge scripts, sudoers rule) to remove.
+printf '%s\n' "$CAM_MODE" > /etc/howdy-camera-mode
 
 cat > /etc/howdy-camera-bridge.conf <<EOF
 # Camera feed mode for the Howdy loopback bridge (/dev/video20):
@@ -134,7 +141,11 @@ fi
 chown -R "$REAL_USER":"$REAL_USER" "$REAL_HOME/.config/systemd/user"
 
 # Deliberately NOT enabled: pam.py starts/stops the unit on demand.
-systemctl --user --machine="$REAL_USER@.host" daemon-reload
+# Non-fatal like uninstall.sh: a missing/unreachable user manager (e.g.
+# SSH install without a login session) must not abort mid-install after
+# everything else was already applied; the unit loads on next login.
+systemctl --user --machine="$REAL_USER@.host" daemon-reload 2>/dev/null || \
+	echo ">> WARNING: could not reload user systemd manager; unit will load on next login" >&2
 
 # Enrollment wrapper: `sudo howdy add` alone can't work because the PAM
 # sudo stack stops the bridge before the CLI captures. This script owns
