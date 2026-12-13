@@ -2,9 +2,9 @@
 # IR camera bridge (runs as your user, on demand via PAM):
 #  1. asks the root helper to enable the ov7251 raw path (sudoers rule
 #     limits NOPASSWD to that one script)
-#  2. streams /dev/video12 (ip3y 10-bit) via v4l2-ctl mmap capture into a
-#     FIFO; howdy-camera-ir-stream.py unpacks it to GREY and writes the
-#     v4l2loopback device (/dev/video20) that Howdy reads
+#  2. streams the CIO2 capture node (ip3y 10-bit) via v4l2-ctl mmap
+#     capture into a FIFO; howdy-camera-ir-stream.py unpacks it to GREY and
+#     writes the v4l2loopback device (/dev/video20) that Howdy reads
 #  3. disables the sensor link again on exit so the camera is fully off
 #     between authentications
 set -u
@@ -13,6 +13,18 @@ SETUP=/usr/local/bin/howdy-camera-ir-setup.sh
 STREAM=/usr/local/bin/howdy-camera-ir-stream.py
 CAP=/dev/video12
 LOOP=/dev/video20
+# V4L2 node indices are not stable across boots (probe order, kernel
+# version, module load order). Prefer the CIO2 capture node that the media
+# topology reports for the ov7251 path (same discovery as the root setup
+# helper); keep the default if discovery fails.
+for _m in /dev/media*; do
+	[ -c "$_m" ] || continue
+	media-ctl -d "$_m" -p 2>/dev/null | grep -q ov7251 || continue
+	_node=$(media-ctl -d "$_m" -p 2>/dev/null | awk '
+		/^- entity/ { e = $0 }
+		/device node name/ && e ~ /ipu3-cio2 2/ { print $NF; exit }')
+	[ -n "$_node" ] && { CAP=$_node; break; }
+done
 LOG_DIR="${XDG_RUNTIME_DIR:-${HOME}/.cache}"
 LOG="$LOG_DIR/howdy-bridge.log"
 mkdir -p "$LOG_DIR"
