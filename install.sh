@@ -76,10 +76,6 @@ if [ "$CAM_MODE" = rgb ]; then
 	sleep 2
 fi
 
-# Record the installed camera mode so uninstall.sh knows which
-# mode-specific artifacts (IR bridge scripts, sudoers rule) to remove.
-printf '%s\n' "$CAM_MODE" > /etc/howdy-camera-mode
-
 cat > /etc/howdy-camera-bridge.conf <<EOF
 # Camera feed mode for the Howdy loopback bridge (/dev/video20):
 #   ir  - front IR camera (ov7251) via the raw IPU3 path (/dev/video12)
@@ -109,6 +105,9 @@ sleep 1
 # ------------------------------------------------- bridge script + user unit
 echo ">> Installing bridge script and user unit..."
 if [ "$CAM_MODE" = ir ]; then
+	# Record the mode before installing the IR artifacts so a partial
+	# install is still cleaned up by uninstall.sh.
+	printf '%s\n' "$CAM_MODE" > /etc/howdy-camera-mode
 	install -Dm755 "$REPO_DIR/bridge/howdy-camera-ir-bridge.sh" /usr/local/bin/howdy-camera-bridge.sh
 	install -Dm755 "$REPO_DIR/bridge/howdy-camera-ir-setup.sh" /usr/local/bin/howdy-camera-ir-setup.sh
 	install -Dm755 "$REPO_DIR/bridge/howdy-camera-ir-stream.py" /usr/local/bin/howdy-camera-ir-stream.py
@@ -128,7 +127,6 @@ if [ "$CAM_MODE" = ir ]; then
 	# can read it (takes effect on next login).
 	id -nG "$REAL_USER" | grep -qw video || usermod -aG video "$REAL_USER"
 else
-	install -Dm755 "$REPO_DIR/bridge/howdy-camera-bridge.sh" /usr/local/bin/howdy-camera-bridge.sh
 	# Switching to RGB (or reinstalling in RGB mode): the IR helpers and the
 	# NOPASSWD sudoers rule are never used in this mode and would otherwise
 	# survive uninstall as "untracked leftovers" (issue #39).
@@ -141,6 +139,10 @@ else
 			echo ">> Removed stale IR artifact: $artifact"
 		fi
 	done
+	# Record the mode only once the IR artifacts are gone, so uninstall.sh
+	# never sees "rgb" while IR leftovers remain.
+	printf '%s\n' "$CAM_MODE" > /etc/howdy-camera-mode
+	install -Dm755 "$REPO_DIR/bridge/howdy-camera-bridge.sh" /usr/local/bin/howdy-camera-bridge.sh
 fi
 install -d -m755 "$REAL_HOME/.config/systemd/user"
 if [ "$CAM_MODE" = ir ]; then
