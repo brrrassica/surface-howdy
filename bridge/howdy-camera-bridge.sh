@@ -2,9 +2,9 @@
 # Howdy camera bridge: feeds the IPU3 front camera (via libcamera) into a
 # v4l2loopback device that Howdy can read.
 #
-# The loopback module applies the 180-degree rotation the upside-down
-# mounted sensor needs via output_formats="mspace:2" (NV12 -> NV21 swap),
-# so no broken userspace flip filter is required.
+# v4l2loopback does not rotate the image; if the upside-down mounted sensor
+# needs a 180-degree flip it has to be done in userspace (videoflip after
+# videoconvert), not via a nonexistent module parameter.
 #
 # Camera identity and device are configured in /etc/howdy-camera-bridge.conf
 

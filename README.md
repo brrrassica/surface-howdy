@@ -26,8 +26,8 @@ Two camera modes are supported (chosen at install time, default **IR**):
                                                                         ▼
 ┌──────────────┐   libcamera    ┌────────────────┐               ┌──────────┐
 │ ov5693 front │ ─────────────► │ ipu3-imgu NV12 │ ────────────► │  Howdy   │
-│   sensor     │  (GStreamer    │  (processed)   │  (+180° rot,  └────┬─────┘
-└──────────────┘  libcamerasrc) └────────────────┘   kernel-side)     │
+│   sensor     │  (GStreamer    │  (processed)   │                 └────┬─────┘
+└──────────────┘  libcamerasrc) └────────────────┘                      │
                                                                      ▼
                  systemctl --user restart/stop (on demand) ◄─────────┘
                                        ▲
@@ -69,14 +69,16 @@ module after kernel updates (one command, see `kernel-patches/`).
 Subsequent `sudo` calls within the 5-minute timestamp window don't re-trigger
 the camera at all.
 
-## Why kernel-side rotation?
+## Image orientation
 
-The front sensor is mounted upside down (`api.libcamera.rotation = 180`).
-Every userspace flip path tried here was broken in practice (GStreamer's
-`videoflip` no-ops or corrupts the libcamera DMABUF buffers). Instead the
-v4l2loopback module is loaded with `output_formats="mspace:2"`, which swaps
-NV12↔NV21 on the capture side — a byte-level 180° rotation for free, in the
-kernel, with zero CPU cost.
+The front sensor may be mounted upside down (`api.libcamera.rotation = 180`).
+v4l2loopback cannot rotate or swap output formats: it has no
+`output_formats` parameter (an earlier version of this README claimed
+`output_formats="mspace:2"` did this, but passing it makes `modprobe` reject
+the module as an unknown parameter). If the image comes out upside down, the
+rotation has to be done in userspace in the bridge pipeline (GStreamer
+`videoflip method=rotate-180` after `videoconvert`, or ffmpeg
+`-vf hflip,vflip`).
 
 ## Requirements
 

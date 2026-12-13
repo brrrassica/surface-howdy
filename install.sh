@@ -129,6 +129,18 @@ if [ "$CAM_MODE" = ir ]; then
 	id -nG "$REAL_USER" | grep -qw video || usermod -aG video "$REAL_USER"
 else
 	install -Dm755 "$REPO_DIR/bridge/howdy-camera-bridge.sh" /usr/local/bin/howdy-camera-bridge.sh
+	# Switching to RGB (or reinstalling in RGB mode): the IR helpers and the
+	# NOPASSWD sudoers rule are never used in this mode and would otherwise
+	# survive uninstall as "untracked leftovers" (issue #39).
+	for artifact in /etc/sudoers.d/howdy-camera-ir-setup \
+		/usr/local/bin/howdy-camera-ir-bridge.sh \
+		/usr/local/bin/howdy-camera-ir-setup.sh \
+		/usr/local/bin/howdy-camera-ir-stream.py; do
+		if [ -e "$artifact" ]; then
+			rm -f "$artifact"
+			echo ">> Removed stale IR artifact: $artifact"
+		fi
+	done
 fi
 install -d -m755 "$REAL_HOME/.config/systemd/user"
 if [ "$CAM_MODE" = ir ]; then
@@ -154,11 +166,20 @@ install -Dm755 "$REPO_DIR/bridge/howdy-enroll.sh" /usr/local/bin/howdy-enroll
 
 # --------------------------------------------------------- howdy pam module
 echo ">> Installing Python-3 PAM module (backup of previous version kept)..."
-cp -a /usr/lib/security/howdy/pam.py "/usr/lib/security/howdy/pam.py.bak.$TS"
+# Snapshot a file before modifying it, but only while it is still pristine:
+# on a re-run the target may already contain our modification, and backing
+# that up would make uninstall "restore" the modified file (issue #38).
+backup_if_pristine() { # <file> <marker meaning already modified>
+	if [ -e "$1" ] && ! grep -q -- "$2" "$1" 2>/dev/null; then
+		cp -a "$1" "$1.bak.$TS"
+	fi
+}
+
+backup_if_pristine /usr/lib/security/howdy/pam.py 'BRIDGE_UNIT'
 install -m644 "$REPO_DIR/howdy/pam.py" /usr/lib/security/howdy/pam.py
 
 # compare.py: add support for a per-user override config (HOWDY_USER_CONFIG)
-cp -a /usr/lib/security/howdy/compare.py "/usr/lib/security/howdy/compare.py.bak.$TS"
+backup_if_pristine /usr/lib/security/howdy/compare.py 'HOWDY_USER_CONFIG'
 install -m644 "$REPO_DIR/howdy/compare.py" /usr/lib/security/howdy/compare.py
 
 # YuNet face detector (fast DNN, works on IR frames where dlib fails)
@@ -274,8 +295,9 @@ rm -rf /usr/lib/security/howdy/__pycache__ /usr/lib/security/howdy/cli/__pycache
 # background stays dark (~40% of pixels), so a high threshold tolerates
 # that while still skipping genuinely unlit frames.
 # Snapshot the pristine config before any installer seds touch it, so the
-# backup can actually restore the pre-install configuration.
-cp -a /usr/lib/security/howdy/config.ini "/usr/lib/security/howdy/config.ini.bak.$TS"
+# backup can actually restore the pre-install configuration. Skip it when a
+# previous install already pointed howdy at the loopback (issue #38).
+backup_if_pristine /usr/lib/security/howdy/config.ini '^device_path = /dev/video20'
 if [ "$CAM_MODE" = ir ]; then
 	sed -i 's|^dark_threshold = .*|dark_threshold = 60|' /usr/lib/security/howdy/config.ini
 	# dlib encodings on noisy IR frames (5-landmark predictor) have
@@ -294,9 +316,9 @@ sed -i 's|^device_path = .*|device_path = /dev/video20|' /usr/lib/security/howdy
 
 # --------------------------------------------------------------- sudo PAM
 echo ">> Wiring Howdy into /etc/pam.d/sudo (face first, password fallback)..."
-cp -a /etc/pam.d/sudo "/etc/pam.d/sudo.bak.$TS"
 LINE='auth\t\tsufficient\tpam_python3.so /usr/lib/security/howdy/pam.py'
 if ! grep -q 'howdy/pam.py' /etc/pam.d/sudo; then
+	cp -a /etc/pam.d/sudo "/etc/pam.d/sudo.bak.$TS"
 	python3 - "$LINE" <<'PY'
 import sys
 from pathlib import Path
@@ -316,9 +338,9 @@ fi
 
 # --------------------------------------------------------------- lock screen
 echo ">> Wiring Howdy into /etc/pam.d/omarchy-lock-password (screen unlock)..."
-cp -a /etc/pam.d/omarchy-lock-password "/etc/pam.d/omarchy-lock-password.bak.$TS"
 LOCK_LINE='auth       sufficient                  pam_python3.so /usr/lib/security/howdy/pam.py'
 if ! grep -q 'howdy/pam.py' /etc/pam.d/omarchy-lock-password; then
+	cp -a /etc/pam.d/omarchy-lock-password "/etc/pam.d/omarchy-lock-password.bak.$TS"
 	python3 - "$LOCK_LINE" <<'PY'
 import sys
 from pathlib import Path
