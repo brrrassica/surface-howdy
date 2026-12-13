@@ -48,7 +48,7 @@ rm -f /etc/howdy-camera-mode
 # install.sh before the backup fix could snapshot an already-modified file,
 # and restoring that would leave Howdy wired in (issue #38).
 newest_pristine_backup() { # <backup glob> <marker meaning already modified>
-	local b
+	local b skipped=0
 	# Backup names end in .bak.<YYYYmmdd-HHMMSS>, so reverse lexical order
 	# is newest first; this avoids parsing `ls -t` output.
 	while IFS= read -r b; do
@@ -58,7 +58,14 @@ newest_pristine_backup() { # <backup glob> <marker meaning already modified>
 			return 0
 		fi
 		echo "   skipping already-modified backup: $b" >&2
+		skipped=1
 	done < <(compgen -G "$1" | sort -r)
+	if [ "$skipped" = 1 ]; then
+		# Nothing pristine to restore: say so loudly rather than silently
+		# leaving the Howdy modification (e.g. a PAM line) in place.
+		echo "   WARNING: only already-modified backups found for $1" >&2
+	fi
+	return 0
 }
 
 echo ">> Restoring /etc/pam.d/sudo from newest pristine backup..."
