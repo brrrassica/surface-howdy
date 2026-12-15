@@ -33,16 +33,32 @@ mkdir -p "$LOG_DIR"
 
 # Initialize before installing the trap so cleanup never dereferences
 # unset variables under set -u on an early exit/signal.
+FIFO_DIR=""
 FIFO=""
+UNPACKED=""
 PRODUCER=""
+UNPACKER=""
+SINK=""
+CLEANED=0
 
 cleanup() {
-	[ -n "$PRODUCER" ] && {
-		kill "$PRODUCER" 2>/dev/null
-		wait "$PRODUCER" 2>/dev/null
-	}
-	# Only remove a FIFO we actually created.
+	# TERM and EXIT both fire on a stop; only unwind once.
+	[ "$CLEANED" = 1 ] && return 0
+	CLEANED=1
+	# Kill every pipeline stage (not just the producer) before asking the
+	# setup helper to power the sensor down: with KillMode=process the unit
+	# only signals this script, so the children are ours to stop, and `off`
+	# must not race a still-open capture stream (issue #40).
+	for _pid in "$PRODUCER" "$UNPACKER" "$SINK"; do
+		[ -n "$_pid" ] && kill "$_pid" 2>/dev/null
+	done
+	for _pid in "$PRODUCER" "$UNPACKER" "$SINK"; do
+		[ -n "$_pid" ] && wait "$_pid" 2>/dev/null
+	done
+	# Only remove FIFOs/dir we actually created.
 	[ -n "$FIFO" ] && rm -f "$FIFO"
+	[ -n "$UNPACKED" ] && rm -f "$UNPACKED"
+	[ -n "$FIFO_DIR" ] && rmdir "$FIFO_DIR" 2>/dev/null
 	# Always try to disable the IR sensor link/strobe, even if setup only
 	# partially applied before a failure; `off` is best-effort.
 	sudo -n "$SETUP" off 2>/dev/null
@@ -72,8 +88,19 @@ if [ "$ok" != 1 ]; then
 fi
 echo "bridge: started $$ $(date +%T)" >> "$LOG"
 
-FIFO=$(mktemp -u /tmp/howdy-ir.XXXXXX.fifo)
-mkfifo "$FIFO"
+# Private FIFO directory: mktemp -d is atomic and 0700, unlike `mktemp -u`
+# in world-writable /tmp, where another user could win the race and receive
+# the raw IR frames (issue #42).
+FIFO_DIR=$(mktemp -d "$LOG_DIR/howdy-ir.XXXXXX") || {
+	echo "bridge: cannot create runtime dir in $LOG_DIR" >> "$LOG"
+	exit 1
+}
+FIFO="$FIFO_DIR/raw.fifo"
+UNPACKED="$FIFO_DIR/grey.fifo"
+mkfifo -m 600 "$FIFO" "$UNPACKED" || {
+	echo "bridge: cannot create FIFOs in $FIFO_DIR" >> "$LOG"
+	exit 1
+}
 
 # Producer: mmap capture from the CIO2 node (it has no read() support),
 # endless stream into the FIFO until killed.
@@ -81,7 +108,13 @@ v4l2-ctl -d "$CAP" --stream-mmap --stream-skip=3 \
 	--stream-count=1000000000 --stream-to="$FIFO" &
 PRODUCER=$!
 
-# Unpacker -> ffmpeg (proper V4L2 OUTPUT streaming into the loopback)
-"$STREAM" "$FIFO" | ffmpeg -hide_banner -loglevel error \
+# Unpacker (Y10 -> GREY) and ffmpeg (proper V4L2 OUTPUT into the loopback)
+# run as separate, individually tracked processes so cleanup can stop both.
+"$STREAM" "$FIFO" > "$UNPACKED" &
+UNPACKER=$!
+ffmpeg -hide_banner -loglevel error \
 	-f rawvideo -pixel_format nv12 -video_size 640x480 -framerate 30 \
-	-i pipe:0 -f v4l2 "$LOOP"
+	-i "$UNPACKED" -f v4l2 "$LOOP" &
+SINK=$!
+
+wait "$SINK"

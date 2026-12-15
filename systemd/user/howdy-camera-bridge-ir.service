@@ -6,6 +6,11 @@ Description=Howdy camera bridge (ov7251 IR cam raw path -> v4l2loopback %h devic
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/howdy-camera-bridge.sh
+# `systemctl stop` must not SIGTERM the whole cgroup: the bridge's EXIT trap
+# runs `howdy-camera-ir-setup.sh off` to power the sensor down, and the
+# default KillMode=control-group would kill that helper (and its children)
+# mid-cleanup, leaving the IR camera on between authentications (issue #40).
+KillMode=process
 Restart=on-failure
 RestartSec=3
 Nice=10
