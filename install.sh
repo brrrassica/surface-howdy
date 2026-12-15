@@ -123,9 +123,6 @@ if [ "$CAM_MODE" = ir ]; then
 		rm -f /etc/sudoers.d/howdy-camera-ir-setup
 		exit 1
 	}
-	# The IR capture node /dev/video12 is root:video - make sure the user
-	# can read it (takes effect on next login).
-	id -nG "$REAL_USER" | grep -qw video || usermod -aG video "$REAL_USER"
 else
 	# Switching to RGB (or reinstalling in RGB mode): the IR helpers and the
 	# NOPASSWD sudoers rule are never used in this mode and would otherwise
@@ -144,6 +141,9 @@ else
 	printf '%s\n' "$CAM_MODE" > /etc/howdy-camera-mode
 	install -Dm755 "$REPO_DIR/bridge/howdy-camera-bridge.sh" /usr/local/bin/howdy-camera-bridge.sh
 fi
+# /dev/video20 is root:video (0660) and, in IR mode, so is the capture node:
+# make sure the user is in the group (takes effect on next login).
+id -nG "$REAL_USER" | grep -qw video || usermod -aG video "$REAL_USER"
 install -d -m755 "$REAL_HOME/.config/systemd/user"
 if [ "$CAM_MODE" = ir ]; then
 	install -m644 "$REPO_DIR/systemd/user/howdy-camera-bridge-ir.service" \
@@ -277,18 +277,29 @@ fi
 # resources must be readable by non-root. dlib encodings are not
 # reversible to images.
 echo ">> Loosening Howdy file permissions for user-context PAM (lock screen)..."
-chmod 755 /usr/lib/security/howdy/cli /usr/lib/security/howdy/recorders \
-	/usr/lib/security/howdy/dlib-data /usr/lib/security/howdy/models \
-	/usr/lib/security/howdy/pam-config /usr/lib/security/howdy/snapshots
+# A howdy package layout change must not abort the install (set -e) after
+# the PAM stacks, sudoers, units and /etc configs were already written, so
+# every path here is existence-checked instead of assumed (issue #43).
+for _dir in cli recorders dlib-data models pam-config snapshots; do
+	if [ -d "/usr/lib/security/howdy/$_dir" ]; then
+		chmod 755 "/usr/lib/security/howdy/$_dir"
+	fi
+done
 chmod 644 /usr/lib/security/howdy/config.ini /usr/lib/security/howdy/compare.py \
 	/usr/lib/security/howdy/snapshot.py \
 	/usr/lib/security/howdy/logo.png /usr/lib/security/howdy/recorders/*.py \
 	/usr/lib/security/howdy/cli/*.py 2>/dev/null || true
 chmod 644 /usr/lib/security/howdy/models/*.dat /usr/lib/security/howdy/dlib-data/*.dat 2>/dev/null || true
-chmod 1777 /usr/lib/security/howdy/snapshots
+if [ -d /usr/lib/security/howdy/snapshots ]; then
+	chmod 1777 /usr/lib/security/howdy/snapshots
+fi
 # cli.py must stay executable: /usr/bin/howdy is a symlink to it, and a
 # non-executable target makes `sudo howdy` fail with "command not found"
-chmod 755 /usr/lib/security/howdy/cli.py
+if [ -e /usr/lib/security/howdy/cli.py ]; then
+	chmod 755 /usr/lib/security/howdy/cli.py
+else
+	echo ">> WARNING: /usr/lib/security/howdy/cli.py missing; \`sudo howdy\` may need attention" >&2
+fi
 rm -rf /usr/lib/security/howdy/__pycache__ /usr/lib/security/howdy/cli/__pycache__ \
 	/usr/lib/security/howdy/recorders/__pycache__
 
@@ -388,9 +399,15 @@ NOTE (IR mode):
   - Do NOT use plain `sudo howdy add` - the PAM sudo stack stops the
     camera bridge before the CLI can capture. Use the wrapper instead:
         sudo howdy-enroll        # repeat 2-3x, varied distance
-  - If your session predates the install, the video-group membership
-    added above needs a re-login to take effect.
   - RGB models may match poorly on IR frames: re-enroll fresh models
     for IR (sudo howdy clear, then sudo howdy-enroll).
 EOF
 fi
+
+cat <<'EOF'
+
+NOTE:
+  - If your session predates the install, the video-group membership
+    added above needs a re-login to take effect (the loopback device is
+    0660 root:video).
+EOF

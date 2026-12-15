@@ -45,7 +45,7 @@ what you get:
 | Illumination | sensor's own **STROBE pad** drives the 850 nm flood emitter (patched `ov7251` kernel module) — works in **complete darkness** | ambient light only | ambient light only |
 | Low-light behavior | unaffected; every frame is lit | dlib/YuNet can miss faces in dim rooms → password fallback | same, plus worse framing |
 | Spoof resistance | better: a printed photo looks dark/noisy to an IR flood | weaker: ordinary visible-light photo can work | weaker |
-| Extra requirements | `kernel-patches/` module rebuild **after every kernel update**; sudoers `NOPASSWD` rule for the installing user and the one root helper script; user in `video` group | none beyond the base deps | none |
+| Extra requirements | `kernel-patches/` module rebuild **after every kernel update**; sudoers `NOPASSWD` rule for the installing user and the one root helper script; user in `video` group | user in `video` group (loopback device is 0660) | same as front RGB |
 | Camera in libcamera? | no — the ov7251's CSI-2 link is disabled by default; the setup helper enables it on demand and turns it off again | yes (`\_SB_.PCI0.I2C2.CAMF`) | yes (`\_SB_.PCI0.I2C3.CAMR`) |
 | Notes | closest to Windows Hello | lighting-dependent accuracy | awkward angle while typing; has autofocus (irrelevant here) |
 
@@ -112,7 +112,9 @@ The installer:
 - installs the loopback module options, udev rule, bridge script(s) and a
   **user** systemd unit (`~/.config/systemd/user/howdy-camera-bridge.service`)
 - IR mode: installs the root setup helper + a sudoers `NOPASSWD` rule for the installing user
-  limited to exactly that script, and adds your user to the `video` group
+  limited to exactly that script
+- adds your user to the `video` group (the loopback device is 0660, as is the
+  IR capture node; takes effect on next login)
 - installs the patched `pam.py` (backup kept) and the YuNet face detector
   (`yunet.onnx`, downloaded once — dlib's HOG never fires on IR frames)
 - points Howdy's `device_path` at `/dev/video20` (config backup kept)
