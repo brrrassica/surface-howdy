@@ -64,6 +64,21 @@ test_ir() {
 		}')
 	echo ">> link currently ENABLED: ${WAS_ON:-unknown}"
 
+	# shared restore: sensor exposure/gain and the link state, on any exit
+	# path (issue: capture failure used to leave exposure/gain maxed and the
+	# link enabled). Idempotent, so the success path just calls it early.
+	local RESTORED=0
+	ir_restore_state() {
+		[ "$RESTORED" = 1 ] && return 0
+		RESTORED=1
+		v4l2-ctl -d "$SENSOR_SUBDEV" --set-ctrl=exposure=504 --set-ctrl=analogue_gain=16
+		if [ "$WAS_ON" = "no" ]; then
+			echo ">> restoring disabled link state"
+			media-ctl -d "$MEDIA" -l "\"$FULL\":0 -> \"ipu3-csi2 2\":0[0]"
+		fi
+	}
+	trap ir_restore_state RETURN
+
 	echo ">> enabling link and setting Y10 format..."
 	media-ctl -d "$MEDIA" -l "\"$FULL\":0 -> \"ipu3-csi2 2\":0[1]" ||
 		{ echo "Could not enable the sensor link." >&2; return 1; }
@@ -82,7 +97,7 @@ test_ir() {
 	v4l2-ctl -d "$NODE" --set-fmt-video=width=640,height=480,pixelformat=ip3y \
 		--stream-mmap --stream-skip=5 --stream-count="$IR_FRAMES" --stream-to="$RAW" ||
 		{ echo "Capture failed." >&2; return 1; }
-	v4l2-ctl -d "$SENSOR_SUBDEV" --set-ctrl=exposure=504 --set-ctrl=analogue_gain=16
+	ir_restore_state
 
 	echo ">> converting $IR_FRAMES frames to PNG and computing stats..."
 	python3 - "$RAW" "$OUTDIR" <<'PY'
@@ -115,11 +130,6 @@ print(f'frames={len(out)} mean={np.mean(means):.1f} std={np.mean(stds):.1f}')
 print(f'saved: {outdir}/ir_best.png (+ir_0..2.png)')
 PY
 
-	# restore link state
-	if [ "$WAS_ON" = "no" ]; then
-		echo ">> restoring disabled link state"
-		media-ctl -d "$MEDIA" -l "\"$FULL\":0 -> \"ipu3-csi2 2\":0[0]"
-	fi
 	echo ">> note: the IR flood emitter (TPS68470/TPS61311 = INT3481) is not"
 	echo "   exposed by this BIOS; frames rely on ambient IR."
 }
