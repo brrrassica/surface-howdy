@@ -32,7 +32,7 @@ static int xioctl(int fd, unsigned long req, void *arg)
 int main(int argc, char **argv)
 {
 	const char *dev = argc > 1 ? argv[1] : "/dev/video20";
-	int fd, nbufs, i;
+	int fd, nbufs, i, idx;
 	struct v4l2_format fmt;
 	struct v4l2_requestbuffers req;
 	struct v4l2_buffer buf;
@@ -132,11 +132,12 @@ int main(int argc, char **argv)
 			perror("DQBUF");
 			return 1;
 		}
-		memcpy(bufs[buf.index].start, frame, FRAME_SIZE);
+		idx = buf.index;
+		memcpy(bufs[idx].start, frame, FRAME_SIZE);
 		memset(&buf, 0, sizeof(buf));
 		buf.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
 		buf.memory = V4L2_MEMORY_MMAP;
-		buf.index = buf.index;
+		buf.index = idx;
 		buf.bytesused = FRAME_SIZE;
 		if (xioctl(fd, VIDIOC_QBUF, &buf) == -1) {
 			perror("QBUF");
