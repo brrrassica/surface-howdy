@@ -310,27 +310,41 @@ rm -rf /usr/lib/security/howdy/__pycache__ /usr/lib/security/howdy/cli/__pycache
 # Snapshot the pristine config before any installer seds touch it, so the
 # backup can actually restore the pre-install configuration. Skip it when a
 # previous install already pointed howdy at the loopback (issue #38).
-backup_if_pristine /usr/lib/security/howdy/config.ini '^device_path = /dev/video20'
-if [ "$CAM_MODE" = ir ]; then
-	sed -i 's|^dark_threshold = .*|dark_threshold = 60|' /usr/lib/security/howdy/config.ini
-	# dlib encodings on noisy IR frames (5-landmark predictor) have
-	# intra-person distances around 0.5; the default 3.5 (0.35) can
-	# never match. 7.0 still leaves impostor distances (0.75+) out.
-	sed -i 's|^certainty = .*|certainty = 7.0|' /usr/lib/security/howdy/config.ini
-	# The bridge pipeline needs a few seconds to warm up after the
-	# on-demand start, so give the scan more than the default 6s.
-	sed -i 's|^timeout = .*|timeout = 10|' /usr/lib/security/howdy/config.ini
+# The whole tuning block is guarded: a missing config.ini (howdy package
+# layout change, partial install) must not abort the install (set -e) after
+# the PAM stacks, sudoers, units and bridge binaries were already applied
+# (issue #45, same rationale as the issue-#43 block above).
+if [ -f /usr/lib/security/howdy/config.ini ]; then
+	backup_if_pristine /usr/lib/security/howdy/config.ini '^device_path = /dev/video20'
+	if [ "$CAM_MODE" = ir ]; then
+		sed -i 's|^dark_threshold = .*|dark_threshold = 60|' /usr/lib/security/howdy/config.ini
+		# dlib encodings on noisy IR frames (5-landmark predictor) have
+		# intra-person distances around 0.5; the default 3.5 (0.35) can
+		# never match. 7.0 still leaves impostor distances (0.75+) out.
+		sed -i 's|^certainty = .*|certainty = 7.0|' /usr/lib/security/howdy/config.ini
+		# The bridge pipeline needs a few seconds to warm up after the
+		# on-demand start, so give the scan more than the default 6s.
+		sed -i 's|^timeout = .*|timeout = 10|' /usr/lib/security/howdy/config.ini
+	else
+		sed -i 's|^dark_threshold = .*|dark_threshold = 90|' /usr/lib/security/howdy/config.ini
+	fi
+
+	echo ">> Pointing howdy at the loopback device..."
+	sed -i 's|^device_path = .*|device_path = /dev/video20|' /usr/lib/security/howdy/config.ini
 else
-	sed -i 's|^dark_threshold = .*|dark_threshold = 90|' /usr/lib/security/howdy/config.ini
+	echo ">> WARNING: /usr/lib/security/howdy/config.ini missing; skipping Howdy config tuning" >&2
 fi
 
-echo ">> Pointing howdy at the loopback device..."
-sed -i 's|^device_path = .*|device_path = /dev/video20|' /usr/lib/security/howdy/config.ini
-
 # --------------------------------------------------------------- sudo PAM
+# Both PAM stacks are existence-checked: on a missing file, grep would fail
+# into the insert branch, cp -a would abort under set -e, and the heredoc
+# would create a PAM file with the face-auth line but no password fallback,
+# locking out password sudo (issue #45, same rationale as issue #43).
 echo ">> Wiring Howdy into /etc/pam.d/sudo (face first, password fallback)..."
 LINE='auth\t\tsufficient\tpam_python3.so /usr/lib/security/howdy/pam.py'
-if ! grep -q 'howdy/pam.py' /etc/pam.d/sudo; then
+if [ ! -f /etc/pam.d/sudo ]; then
+	echo ">> WARNING: /etc/pam.d/sudo missing; skipping Howdy PAM wiring" >&2
+elif ! grep -q 'howdy/pam.py' /etc/pam.d/sudo; then
 	cp -a /etc/pam.d/sudo "/etc/pam.d/sudo.bak.$TS"
 	python3 - "$LINE" <<'PY'
 import sys
@@ -352,7 +366,9 @@ fi
 # --------------------------------------------------------------- lock screen
 echo ">> Wiring Howdy into /etc/pam.d/omarchy-lock-password (screen unlock)..."
 LOCK_LINE='auth       sufficient                  pam_python3.so /usr/lib/security/howdy/pam.py'
-if ! grep -q 'howdy/pam.py' /etc/pam.d/omarchy-lock-password; then
+if [ ! -f /etc/pam.d/omarchy-lock-password ]; then
+	echo ">> WARNING: /etc/pam.d/omarchy-lock-password missing; skipping Howdy PAM wiring" >&2
+elif ! grep -q 'howdy/pam.py' /etc/pam.d/omarchy-lock-password; then
 	cp -a /etc/pam.d/omarchy-lock-password "/etc/pam.d/omarchy-lock-password.bak.$TS"
 	python3 - "$LOCK_LINE" <<'PY'
 import sys
