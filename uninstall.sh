@@ -68,29 +68,35 @@ newest_pristine_backup() { # <backup glob> <marker meaning already modified>
 	return 0
 }
 
+# A missing (or only already-modified) backup must not abort the uninstall
+# under set -e: the remaining restore and cleanup steps still have to run,
+# or the system is left half-uninstalled with Howdy wired into PAM (issue #46).
+restore_or_warn() { # <backup glob> <marker> <target>
+	BAK=$(newest_pristine_backup "$1" "$2")
+	if [ -n "$BAK" ]; then
+		cp -a "$BAK" "$3" && echo "   restored $BAK"
+	else
+		echo "   no pristine backup for $3; leaving current file" >&2
+	fi
+}
+
 echo ">> Restoring /etc/pam.d/sudo from newest pristine backup..."
-BAK=$(newest_pristine_backup '/etc/pam.d/sudo.bak.*' 'howdy/pam.py')
-[ -n "$BAK" ] && cp -a "$BAK" /etc/pam.d/sudo && echo "   restored $BAK"
+restore_or_warn '/etc/pam.d/sudo.bak.*' 'howdy/pam.py' /etc/pam.d/sudo
 
 echo ">> Restoring /etc/pam.d/omarchy-lock-password from newest pristine backup..."
-BAK=$(newest_pristine_backup '/etc/pam.d/omarchy-lock-password.bak.*' 'howdy/pam.py')
-[ -n "$BAK" ] && cp -a "$BAK" /etc/pam.d/omarchy-lock-password && echo "   restored $BAK"
+restore_or_warn '/etc/pam.d/omarchy-lock-password.bak.*' 'howdy/pam.py' /etc/pam.d/omarchy-lock-password
 
 echo ">> Restoring howdy config.ini from newest pristine backup..."
-BAK=$(newest_pristine_backup '/usr/lib/security/howdy/config.ini.bak.*' '^device_path = /dev/video20')
-[ -n "$BAK" ] && cp -a "$BAK" /usr/lib/security/howdy/config.ini && echo "   restored $BAK"
+restore_or_warn '/usr/lib/security/howdy/config.ini.bak.*' '^device_path = /dev/video20' /usr/lib/security/howdy/config.ini
 
 echo ">> Restoring packaged pam.py (python2 original) if a pristine backup exists..."
-BAK=$(newest_pristine_backup '/usr/lib/security/howdy/pam.py.bak.*' 'BRIDGE_UNIT')
-[ -n "$BAK" ] && cp -a "$BAK" /usr/lib/security/howdy/pam.py && echo "   restored $BAK"
+restore_or_warn '/usr/lib/security/howdy/pam.py.bak.*' 'BRIDGE_UNIT' /usr/lib/security/howdy/pam.py
 
 echo ">> Restoring packaged compare.py if a pristine backup exists..."
-BAK=$(newest_pristine_backup '/usr/lib/security/howdy/compare.py.bak.*' 'HOWDY_USER_CONFIG')
-[ -n "$BAK" ] && cp -a "$BAK" /usr/lib/security/howdy/compare.py && echo "   restored $BAK"
+restore_or_warn '/usr/lib/security/howdy/compare.py.bak.*' 'HOWDY_USER_CONFIG' /usr/lib/security/howdy/compare.py
 
 echo ">> Restoring packaged cli/add.py if a pristine backup exists..."
-BAK=$(newest_pristine_backup '/usr/lib/security/howdy/cli/add.py.bak.*' 'yunet_detector')
-[ -n "$BAK" ] && cp -a "$BAK" /usr/lib/security/howdy/cli/add.py && echo "   restored $BAK"
+restore_or_warn '/usr/lib/security/howdy/cli/add.py.bak.*' 'yunet_detector' /usr/lib/security/howdy/cli/add.py
 
 echo ">> Removing installed YuNet detector and model..."
 rm -f /usr/lib/security/howdy/yunet_detector.py
