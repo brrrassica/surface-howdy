@@ -74,7 +74,12 @@ newest_pristine_backup() { # <backup glob> <marker meaning already modified>
 restore_or_warn() { # <backup glob> <marker> <target>
 	BAK=$(newest_pristine_backup "$1" "$2")
 	if [ -n "$BAK" ]; then
-		cp -a "$BAK" "$3" && echo "   restored $BAK"
+		# A copy failure (read-only /etc, disk full) must be loud but
+		# non-fatal too: aborting here would skip every remaining restore
+		# and leave Howdy wired into PAM (issue #55).
+		cp -a "$BAK" "$3" \
+			&& echo "   restored $BAK" \
+			|| echo "   WARNING: failed to restore $BAK -> $3; leaving current file" >&2
 	else
 		echo "   no pristine backup for $3; leaving current file" >&2
 	fi
