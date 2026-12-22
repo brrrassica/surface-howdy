@@ -158,6 +158,13 @@ def doAuth(pamh):
 		syslog.closelog()
 		pamh.conversation(pamh.Message(pamh.PAM_ERROR_MSG, "Face detection image too dark"))
 		return pamh.PAM_AUTH_ERR
+	# Status 15 means the camera produced only black frames: a dead or
+	# miswired stream, not a lighting/threshold problem (issue #54)
+	elif status == 15:
+		syslog.syslog(syslog.LOG_ERR, "Failure, camera stream produced only black frames")
+		syslog.closelog()
+		pamh.conversation(pamh.Message(pamh.PAM_ERROR_MSG, "Camera stream failure (only black frames)"))
+		return pamh.PAM_SYSTEM_ERR
 	# Status 0 is a successful exit
 	elif status == 0:
 		# Show the success message if it isn't suppressed

@@ -87,6 +87,9 @@ user = sys.argv[1]
 models = []
 # Encoded face models
 encodings = []
+# Parallel to `encodings`: the index of the model each encoding came from,
+# so a winner in the flattened list reports its real model (issue #53)
+encoding_model_index = []
 # Amount of ignored 100% black frames
 black_tries = 0
 # Amount of ingnored dark frames
@@ -107,8 +110,9 @@ try:
 	with open(PATH + "/models/" + user + ".dat") as model_file:
 		models = json.load(model_file)
 
-	for model in models:
+	for i, model in enumerate(models):
 		encodings += model["data"]
+		encoding_model_index += [i] * len(model["data"])
 except FileNotFoundError:
 	sys.exit(10)
 except Exception as err:
@@ -217,7 +221,15 @@ while True:
 		if capture_failed:
 			make_snapshot("FAILED")
 
-		if dark_tries == valid_frames:
+		if valid_frames == 0:
+			# black frames are skipped before the darkness counters are
+			# touched, so with an all-black stream "dark_tries ==
+			# valid_frames" is vacuously true (0 == 0) and the old code
+			# blamed dark_threshold. A dead/miswired stream is a different
+			# failure: report it separately (issue #54).
+			print("Camera produced only black frames (%d black of %d frames); check the camera bridge/stream, not dark_threshold" % (black_tries, frames))
+			sys.exit(15)
+		elif dark_tries == valid_frames:
 			print("All frames were too dark, please check dark_threshold in config")
 			print("Average darkness: " + str(dark_running_total / max(1, valid_frames)) + ", Threshold: " + str(dark_threshold))
 			sys.exit(13)
@@ -324,7 +336,11 @@ while True:
 				print("Dark frames ignored: %d " % (dark_tries, ))
 				print("Certainty of winning frame: %.3f" % (match * 10, ))
 
-				print("Winning model: %d (\"%s\")" % (match_index, models[match_index]["label"]))
+				# match_index points into the concatenated `encodings`
+				# list, so map it back to the model that owns the winning
+				# encoding before labelling (issue #53)
+				winning_model = encoding_model_index[match_index]
+				print("Winning model: %d (\"%s\")" % (winning_model, models[winning_model]["label"]))
 
 			# Make snapshot if enabled
 			if capture_successful:
