@@ -96,11 +96,23 @@ install -Dm644 "$REPO_DIR/etc/modprobe.d/v4l2loopback.conf"     /etc/modprobe.d/
 install -Dm644 "$REPO_DIR/etc/udev/rules.d/99-howdy-loopback.rules" /etc/udev/rules.d/99-howdy-loopback.rules
 
 modprobe -r v4l2loopback 2>/dev/null || true
-modprobe v4l2loopback
-udevadm control --reload
+# A failed load (DKMS not built for the new kernel, secure boot blocking an
+# unsigned module, module missing) must not abort the install under set -e:
+# everything installed so far is harmless without the module, and a warning
+# lets the remaining wiring (bridge, unit, sudoers, PAM) still land (issue #51).
+modprobe v4l2loopback || \
+	echo ">> WARNING: failed to load v4l2loopback; the bridge will not work until the module loads (reboot or rebuild DKMS)" >&2
+udevadm control --reload 2>/dev/null || \
+	echo ">> WARNING: udevadm control --reload failed; continuing" >&2
 udevadm trigger /dev/video20 2>/dev/null || true
 sleep 1
-[ -e /dev/video20 ] || { echo "/dev/video20 missing after modprobe" >&2; exit 1; }
+if [ -e /dev/video20 ]; then
+	echo ">> /dev/video20 is up"
+else
+	# Loud but non-fatal: aborting here would leave a half-applied system
+	# (PAM stacks unwired) after all module/udev state was already written.
+	echo ">> WARNING: /dev/video20 missing after modprobe; face auth will not work until the v4l2loopback module loads" >&2
+fi
 
 # ------------------------------------------------- bridge script + user unit
 echo ">> Installing bridge script and user unit..."
@@ -124,6 +136,10 @@ if [ "$CAM_MODE" = ir ]; then
 		exit 1
 	}
 else
+	# Install the replacement bridge before touching anything IR: a failed
+	# install must not leave the system with the IR helpers already deleted
+	# and no working bridge (issue #57).
+	install -Dm755 "$REPO_DIR/bridge/howdy-camera-bridge.sh" /usr/local/bin/howdy-camera-bridge.sh
 	# Switching to RGB (or reinstalling in RGB mode): the IR helpers and the
 	# NOPASSWD sudoers rule are never used in this mode and would otherwise
 	# survive uninstall as "untracked leftovers" (issue #39).
@@ -139,7 +155,6 @@ else
 	# Record the mode only once the IR artifacts are gone, so uninstall.sh
 	# never sees "rgb" while IR leftovers remain.
 	printf '%s\n' "$CAM_MODE" > /etc/howdy-camera-mode
-	install -Dm755 "$REPO_DIR/bridge/howdy-camera-bridge.sh" /usr/local/bin/howdy-camera-bridge.sh
 fi
 # /dev/video20 is root:video (0660) and, in IR mode, so is the capture node:
 # make sure the user is in the group (takes effect on next login).
@@ -186,7 +201,12 @@ install -m644 "$REPO_DIR/howdy/compare.py" /usr/lib/security/howdy/compare.py
 
 # YuNet face detector (fast DNN, works on IR frames where dlib fails)
 install -m644 "$REPO_DIR/howdy/yunet_detector.py" /usr/lib/security/howdy/yunet_detector.py
-if [ ! -f /usr/lib/security/howdy/dlib-data/yunet.onnx ]; then
+if [ ! -d /usr/lib/security/howdy/dlib-data ]; then
+	# Howdy package layout change (no dlib-data at all): mktemp below would
+	# fail and abort a half-applied install under set -e, so skip the model
+	# instead, mirroring the config.ini/add.py guards (issue #50).
+	echo ">> WARNING: /usr/lib/security/howdy/dlib-data missing; skipping YuNet model install" >&2
+elif [ ! -f /usr/lib/security/howdy/dlib-data/yunet.onnx ]; then
 	# Download to a temp file and move into place only on success: a failed
 	# curl must not leave a truncated model that blocks re-download.
 	YUNET_TMP=$(mktemp /usr/lib/security/howdy/dlib-data/.yunet.XXXXXX)
@@ -346,8 +366,16 @@ if [ ! -f /etc/pam.d/sudo ]; then
 	echo ">> WARNING: /etc/pam.d/sudo missing; skipping Howdy PAM wiring" >&2
 elif ! grep -q 'howdy/pam.py' /etc/pam.d/sudo; then
 	cp -a /etc/pam.d/sudo "/etc/pam.d/sudo.bak.$TS"
-	python3 - "$LINE" <<'PY'
+	# The rewrite is atomic (temp file + os.replace) and a failure of the
+	# whole step is non-fatal: write_text truncates in place, so a failure
+	# mid-write could otherwise leave a broken sudo PAM stack that locks
+	# out password sudo (issue #56). With os.replace, a failure leaves the
+	# original file untouched, so we only warn.
+	if ! python3 - "$LINE" <<'PY'
+import os
+import stat
 import sys
+import tempfile
 from pathlib import Path
 line = sys.argv[1].replace('\\t', '\t')
 p = Path('/etc/pam.d/sudo')
@@ -359,8 +387,22 @@ if text.startswith('#%PAM-1.0'):
     new = parts[0] + '\n' + line + '\n' + parts[1] if len(parts) > 1 else parts[0] + '\n' + line
 else:
     new = line + '\n' + text
-p.write_text(new)
+fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix='.pam.')
+try:
+    with os.fdopen(fd, 'w') as f:
+        f.write(new)
+    # Preserve the original file's mode and ownership over the swap
+    st = os.stat(str(p))
+    os.chmod(tmp, stat.S_IMODE(st.st_mode))
+    os.chown(tmp, st.st_uid, st.st_gid)
+    os.replace(tmp, str(p))
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
 PY
+	then
+		echo ">> WARNING: could not rewrite /etc/pam.d/sudo; continuing without face auth (password still works)" >&2
+	fi
 fi
 
 # --------------------------------------------------------------- lock screen
@@ -370,8 +412,12 @@ if [ ! -f /etc/pam.d/omarchy-lock-password ]; then
 	echo ">> WARNING: /etc/pam.d/omarchy-lock-password missing; skipping Howdy PAM wiring" >&2
 elif ! grep -q 'howdy/pam.py' /etc/pam.d/omarchy-lock-password; then
 	cp -a /etc/pam.d/omarchy-lock-password "/etc/pam.d/omarchy-lock-password.bak.$TS"
-	python3 - "$LOCK_LINE" <<'PY'
+	# Same atomic, non-fatal rewrite as the sudo stack above (issue #56).
+	if ! python3 - "$LOCK_LINE" <<'PY'
+import os
+import stat
 import sys
+import tempfile
 from pathlib import Path
 line = sys.argv[1].replace('\\t', '\t')
 p = Path('/etc/pam.d/omarchy-lock-password')
@@ -383,8 +429,22 @@ if text.startswith('#%PAM-1.0'):
     new = parts[0] + '\n' + line + '\n' + parts[1] if len(parts) > 1 else parts[0] + '\n' + line
 else:
     new = line + '\n' + text
-p.write_text(new)
+fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix='.pam.')
+try:
+    with os.fdopen(fd, 'w') as f:
+        f.write(new)
+    # Preserve the original file's mode and ownership over the swap
+    st = os.stat(str(p))
+    os.chmod(tmp, stat.S_IMODE(st.st_mode))
+    os.chown(tmp, st.st_uid, st.st_gid)
+    os.replace(tmp, str(p))
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
 PY
+	then
+		echo ">> WARNING: could not rewrite /etc/pam.d/omarchy-lock-password; continuing without face auth (password still works)" >&2
+	fi
 fi
 
 cat <<'EOF'
