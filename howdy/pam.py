@@ -96,10 +96,14 @@ def doAuth(pamh):
 	user = pamh.get_user()
 	syslog.syslog(syslog.LOG_INFO, "Attempting facial authentication for user " + user)
 
-	# Wake the camera bridge only for the duration of the check
-	start_bridge(user)
-
+	# Wake the camera bridge only for the duration of the check. The start
+	# is inside the guard because start_bridge performs a real side effect
+	# (systemctl restart) followed by unguarded waits that can raise
+	# (TimeoutExpired/OSError from the sleeps): a failure there must not
+	# skip the stop below and leave the camera running (issue #58).
 	try:
+		start_bridge(user)
+
 		# Run compare as a python3 subprocess to circumvent python version
 		# and import issues. compare.py takes the username as argv[1] and
 		# parses no flags.
