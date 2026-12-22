@@ -24,10 +24,19 @@ WORK=$(mktemp -d /tmp/ov7251-build.XXXXXX)
 cp ov7251.c Makefile "$WORK/"
 make -C "$KDIR" M="$WORK" modules
 
-MOD=/lib/modules/$KVER/kernel/drivers/media/i2c/ov7251.ko.zst
+MODDIR=/lib/modules/$KVER/kernel/drivers/media/i2c
+MOD=$MODDIR/ov7251.ko.zst
 sudo cp -a "$MOD" "$MOD.bak-$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+# Stage and verify the replacement before touching the installed module:
+# deleting the packaged module first (the old order) left the system with
+# no ov7251 at all if the copy failed (disk full, permissions; issue #52).
+NEW=$MODDIR/.ov7251.ko.new.$$
+sudo cp "$WORK/ov7251.ko" "$NEW"
+sudo modinfo "$NEW" > /dev/null
+sudo mv -f "$NEW" "$MODDIR/ov7251.ko"
+# Only after the new module is in place, drop the packaged (strobe-less)
+# compressed one so depmod sees exactly one ov7251.
 sudo rm -f "$MOD"
-sudo cp "$WORK/ov7251.ko" "/lib/modules/$KVER/kernel/drivers/media/i2c/ov7251.ko"
 sudo depmod -a
 
 echo "Installed for $KVER. Reload the module (sensor must be unbound):"
