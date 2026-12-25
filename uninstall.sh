@@ -112,7 +112,11 @@ rm -f /etc/modules-load.d/v4l2loopback.conf
 rm -f /etc/modprobe.d/v4l2loopback.conf
 rm -f /etc/udev/rules.d/99-howdy-loopback.rules
 modprobe -r v4l2loopback 2>/dev/null || true
-udevadm control --reload
+# Guarded like install.sh: in a chroot/container/degraded environment
+# udevadm cannot reach systemd-udevd, and set -e must not abort the
+# uninstall after the restores/removals already ran (issue #61).
+udevadm control --reload 2>/dev/null || \
+	echo ">> WARNING: udevadm control --reload failed; continuing" >&2
 
 echo "Done. howdy/pam-python packages remain installed; remove with:"
 echo "  omarchy pkg drop howdy python-dlib pam-python-git v4l2loopback-dkms"

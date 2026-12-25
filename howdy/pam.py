@@ -115,8 +115,17 @@ def doAuth(pamh):
 			env['HOWDY_USER_CONFIG'] = os.path.join(home, '.config', 'howdy', 'config.ini')
 		except KeyError:
 			pass
-		status = subprocess.call(
-			["/usr/bin/python3", HOWDY_DIR + "/compare.py", user], env=env)
+		# Backstop against a hung compare.py: the scan itself has a
+		# timeout, but a detector-init crash used to be able to hang the
+		# PAM call (and thus every sudo) forever (issue #59). Give the
+		# scan its configured timeout plus startup margin, then give up.
+		scan_timeout = config.getint("video", "timeout", fallback=5)
+		try:
+			status = subprocess.call(
+				["/usr/bin/python3", HOWDY_DIR + "/compare.py", user], env=env,
+				timeout=scan_timeout + 30)
+		except subprocess.TimeoutExpired:
+			status = 12
 	finally:
 		# Always release the camera again
 		stop_bridge(user)
