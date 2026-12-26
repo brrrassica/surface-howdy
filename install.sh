@@ -127,14 +127,22 @@ if [ "$CAM_MODE" = ir ]; then
 	# password prompt (PAM can't interact). Rule is limited to this script
 	# and the installing user.
 	install -d -m755 /etc/sudoers.d
-	printf '%s ALL=(root) NOPASSWD: /usr/local/bin/howdy-camera-ir-setup.sh\n' "$REAL_USER" \
-		> /etc/sudoers.d/howdy-camera-ir-setup
-	chmod 440 /etc/sudoers.d/howdy-camera-ir-setup
-	visudo -c -f /etc/sudoers.d/howdy-camera-ir-setup || {
-		echo "sudoers validation failed; removing." >&2
-		rm -f /etc/sudoers.d/howdy-camera-ir-setup
+	# Write to a temp file, validate, then move into place atomically: a
+	# failed/truncated write (disk full, FS error) directly to the final
+	# path aborts under set -e before the visudo cleanup runs, leaving a
+	# broken file in /etc/sudoers.d that can make sudo refuse to work
+	# system-wide (issue #60).
+	IR_SUDOERS=$(mktemp /etc/sudoers.d/.howdy-ir.XXXXXX)
+	if printf '%s ALL=(root) NOPASSWD: /usr/local/bin/howdy-camera-ir-setup.sh\n' "$REAL_USER" \
+		> "$IR_SUDOERS" \
+		&& chmod 440 "$IR_SUDOERS" \
+		&& visudo -c -f "$IR_SUDOERS"; then
+		mv "$IR_SUDOERS" /etc/sudoers.d/howdy-camera-ir-setup
+	else
+		rm -f "$IR_SUDOERS"
+		echo "sudoers drop-in write or validation failed; removing." >&2
 		exit 1
-	}
+	fi
 else
 	# Install the replacement bridge before touching anything IR: a failed
 	# install must not leave the system with the IR helpers already deleted

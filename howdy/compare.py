@@ -26,40 +26,50 @@ from recorders.video_capture import VideoCapture
 
 def init_detector(lock):
 	"""Start face detector, encoder and predictor in a new thread"""
-	global face_detector, pose_predictor, face_encoder
+	global face_detector, pose_predictor, face_encoder, init_error
 
-	# Test if at lest 1 of the data files is there and abort if it's not
-	if not os.path.isfile(PATH + "/dlib-data/shape_predictor_5_face_landmarks.dat"):
-		print("Data files have not been downloaded, please run the following commands:")
-		print("\n\tcd " + PATH + "/dlib-data")
-		print("\tsudo ./install.sh\n")
-		lock.release()
-		sys.exit(1)
-
-	# Use the CNN detector if enabled
-	if use_cnn:
-		face_detector = dlib.cnn_face_detection_model_v1(PATH + "/dlib-data/mmod_human_face_detector.dat")
-	else:
-		face_detector = dlib.get_frontal_face_detector()
-
-	# Prefer the fast YuNet (OpenCV DNN) detector when its model is
-	# available: dlib HOG never fires on IR frames and the CNN takes
-	# 20+ s per frame on this hardware.
+	# Any failure in the sequence below (corrupt model file, missing CNN
+	# model with use_cnn on, dlib constructor throwing) must still release
+	# the lock, or the main thread blocks forever at lock.acquire() and
+	# every sudo hangs (issue #59). sys.exit only kills this thread, so
+	# the main thread checks init_error afterwards and exits nonzero.
+	init_ok = False
 	try:
-		from yunet_detector import maybe_create
-		yunet = maybe_create(PATH)
-		if yunet is not None:
-			face_detector = yunet
-	except Exception:
-		pass
+		# Test if at lest 1 of the data files is there and abort if it's not
+		if not os.path.isfile(PATH + "/dlib-data/shape_predictor_5_face_landmarks.dat"):
+			print("Data files have not been downloaded, please run the following commands:")
+			print("\n\tcd " + PATH + "/dlib-data")
+			print("\tsudo ./install.sh\n")
+			sys.exit(1)
 
-	# Start the others regardless
-	pose_predictor = dlib.shape_predictor(PATH + "/dlib-data/shape_predictor_5_face_landmarks.dat")
-	face_encoder = dlib.face_recognition_model_v1(PATH + "/dlib-data/dlib_face_recognition_resnet_model_v1.dat")
+		# Use the CNN detector if enabled
+		if use_cnn:
+			face_detector = dlib.cnn_face_detection_model_v1(PATH + "/dlib-data/mmod_human_face_detector.dat")
+		else:
+			face_detector = dlib.get_frontal_face_detector()
 
-	# Note the time it took to initialize detectors
-	timings["ll"] = time.time() - timings["ll"]
-	lock.release()
+		# Prefer the fast YuNet (OpenCV DNN) detector when its model is
+		# available: dlib HOG never fires on IR frames and the CNN takes
+		# 20+ s per frame on this hardware.
+		try:
+			from yunet_detector import maybe_create
+			yunet = maybe_create(PATH)
+			if yunet is not None:
+				face_detector = yunet
+		except Exception:
+			pass
+
+		# Start the others regardless
+		pose_predictor = dlib.shape_predictor(PATH + "/dlib-data/shape_predictor_5_face_landmarks.dat")
+		face_encoder = dlib.face_recognition_model_v1(PATH + "/dlib-data/dlib_face_recognition_resnet_model_v1.dat")
+
+		# Note the time it took to initialize detectors
+		timings["ll"] = time.time() - timings["ll"]
+		init_ok = True
+	finally:
+		if not init_ok:
+			init_error = True
+		lock.release()
 
 
 def make_snapshot(type):
@@ -104,6 +114,9 @@ lowest_certainty = 10
 face_detector = None
 pose_predictor = None
 face_encoder = None
+# Set by init_detector when the init sequence failed; the main thread
+# exits nonzero instead of scanning with a half-initialized detector
+init_error = False
 
 # Try to load the face model from the models folder
 try:
@@ -131,8 +144,13 @@ config.read(PATH + "/config.ini")
 # Only allow a small set of safe keys to prevent weakening authentication.
 _user_cfg = os.environ.get("HOWDY_USER_CONFIG")
 if _user_cfg:
+	# Keys a user config may override, with (min, max) bounds so an entry
+	# can't disable the scan or make matching vacuous (issue #62). Keys are
+	# matched case-insensitively as (section, option).
 	SAFE_USER_CONFIG_KEYS = {
-		("video", "dark_threshold"),
+		("video", "dark_threshold"): (1.0, 100.0),
+		("video", "certainty"): (1.0, 10.0),
+		("video", "timeout"): (1.0, 60.0),
 	}
 	if os.path.islink(_user_cfg):
 		print("Ignoring user config {}: user config is a symlink".format(_user_cfg))
@@ -150,11 +168,25 @@ if _user_cfg:
 			user_config = configparser.ConfigParser()
 			user_config.read(_user_cfg)
 			for section in user_config.sections():
+				section_l = section.lower()
 				for key, value in user_config.items(section):
-					if (section.lower(), key.lower()) in SAFE_USER_CONFIG_KEYS:
-						if not config.has_section(section):
-							config.add_section(section)
-						config.set(section, key, value)
+					bounds = SAFE_USER_CONFIG_KEYS.get((section_l, key.lower()))
+					if bounds is None:
+						continue
+					# Numeric keys are range-checked: an invalid or
+					# out-of-bounds value is skipped with a warning
+					# instead of silently applied
+					try:
+						num = float(value)
+					except ValueError:
+						print("Ignoring user config [{}] {}: not a number ({})".format(section_l, key, value))
+						continue
+					if not bounds[0] <= num <= bounds[1]:
+						print("Ignoring user config [{}] {} = {}: out of range [{}, {}]".format(section_l, key, value, bounds[0], bounds[1]))
+						continue
+					if not config.has_section(section_l):
+						config.add_section(section_l)
+					config.set(section_l, key, value)
 		except Exception as err:
 			print("Ignoring user config {}: {}".format(_user_cfg, err))
 
@@ -193,6 +225,11 @@ timings["ic"] = time.time() - timings["ic"]
 lock.acquire()
 lock.release()
 del lock
+if init_error:
+	# sys.exit in the worker thread only killed that thread; a failed
+	# detector init (missing/corrupt model files) must fail the whole
+	# process instead of scanning with no detector (issue #59)
+	sys.exit(12)
 
 # Fetch the max frame height
 max_height = config.getfloat("video", "max_height", fallback=0.0)
