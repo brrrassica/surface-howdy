@@ -9,6 +9,8 @@
 #
 # Frame layout (source): 480 rows x 832 bytes; each row is 26 groups of
 # 32 bytes; each group holds 25 pixels x 10 bits (LSB-first) + 6 pad bits.
+import os
+import signal
 import sys
 
 import numpy as np
@@ -36,6 +38,14 @@ def unpack(frame):
 	return y.tobytes() + uv.tobytes()
 
 
+def _terminate(_signum, _frame):
+	# The bridge stops this stage with SIGTERM on teardown; convert it to
+	# a normal exit so __main__'s guarded flush runs instead of the
+	# process dying mid-write with buffered output dropped or a
+	# BrokenPipeError surfacing at interpreter finalization (issue #68).
+	raise SystemExit(0)
+
+
 def main(cap_path):
 	vid = open(cap_path, 'rb', buffering=0)
 	out = sys.stdout.buffer
@@ -53,7 +63,17 @@ if __name__ == '__main__':
 	if len(sys.argv) != 2:
 		print('usage: ir-stream.py <raw-frame-source>', file=sys.stderr)
 		sys.exit(1)
+	signal.signal(signal.SIGTERM, _terminate)
 	try:
 		main(sys.argv[1])
 	except (BrokenPipeError, KeyboardInterrupt):
 		pass
+	finally:
+		# Drain pending output on every exit path; if the consumer is gone,
+		# aim stdout at devnull (the runpy trick) so the interpreter-
+		# finalization flush of the still-buffered data cannot raise a
+		# stray BrokenPipeError after we already handled it (issue #68).
+		try:
+			sys.stdout.buffer.flush()
+		except (BrokenPipeError, ValueError):
+			os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())

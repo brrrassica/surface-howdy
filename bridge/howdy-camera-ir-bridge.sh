@@ -52,6 +52,24 @@ cleanup() {
 	for _pid in "$PRODUCER" "$UNPACKER" "$SINK"; do
 		[ -n "$_pid" ] && kill "$_pid" 2>/dev/null
 	done
+	# Short grace period: the shell reaps children as they exit, so
+	# `kill -0` goes dark for each one that dies. A stage ignoring TERM
+	# (wedged in a device ioctl, stuck in a FIFO open) must not delay the
+	# sensor power-off below indefinitely, so escalate to SIGKILL after
+	# the grace expires (issue #66).
+	_grace=0
+	while [ "$_grace" -lt 3 ]; do
+		_left=0
+		for _pid in "$PRODUCER" "$UNPACKER" "$SINK"; do
+			[ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null && _left=1
+		done
+		[ "$_left" = 0 ] && break
+		sleep 1
+		_grace=$((_grace + 1))
+	done
+	for _pid in "$PRODUCER" "$UNPACKER" "$SINK"; do
+		[ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null && kill -9 "$_pid" 2>/dev/null
+	done
 	for _pid in "$PRODUCER" "$UNPACKER" "$SINK"; do
 		[ -n "$_pid" ] && wait "$_pid" 2>/dev/null
 	done
@@ -65,8 +83,10 @@ cleanup() {
 	echo "bridge: cleaned up $$ $(date +%T)" >> "$LOG"
 }
 # Install the trap before any stateful setup runs so a failure between
-# `setup on` and here cannot leave the camera powered on.
-trap cleanup EXIT INT TERM
+# `setup on` and here cannot leave the camera powered on. HUP is covered
+# too: a session hangup (or a manager that sends HUP instead of TERM)
+# must also run cleanup instead of skipping the sensor power-off.
+trap cleanup EXIT INT TERM HUP
 
 # Setup can transiently fail (EBUSY while a previous run's cleanup
 # still holds the device): retry a few times before giving up. Each
@@ -117,4 +137,18 @@ ffmpeg -hide_banner -loglevel error \
 	-i "$UNPACKED" -f v4l2 "$LOOP" &
 SINK=$!
 
-wait "$SINK"
+# Supervise the pipeline instead of waiting blindly on the sink: if any
+# stage dies (capture node vanished/busy, bad format, missing loopback),
+# the stages still alive would block forever on a FIFO whose peer never
+# appeared. Poll with `kill -0` — the shell reaps exited children, so it
+# goes dark for each dead stage — and tear down on the first casualty
+# (issue #65).
+while :; do
+	for _pid in "$PRODUCER" "$UNPACKER" "$SINK"; do
+		kill -0 "$_pid" 2>/dev/null || {
+			echo "bridge: tearing down $$ $(date +%T)" >> "$LOG"
+			exit 1
+		}
+	done
+	sleep 1
+done
