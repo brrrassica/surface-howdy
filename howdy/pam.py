@@ -27,9 +27,38 @@ HOWDY_DIR = '/usr/lib/security/howdy'
 DEVICE = '/dev/video20'
 BRIDGE_UNIT = 'howdy-camera-bridge.service'
 
-# Read config from disk (__file__ is unreliable inside pam-python)
+# Read config from disk (__file__ is unreliable inside pam-python).
+# read() silently ignores a missing file but raises on a malformed one;
+# a broken config.ini must never escape as a pam-python internal error
+# and lock the user out, so parse errors are logged here and doAuth()
+# refuses authentication instead (issue #73)
+config_ok = True
 config = configparser.ConfigParser()
-config.read(HOWDY_DIR + "/config.ini")
+try:
+	config.read(HOWDY_DIR + "/config.ini")
+except Exception:
+	config_ok = False
+	syslog.openlog("[HOWDY]", 0, syslog.LOG_AUTH)
+	syslog.syslog(syslog.LOG_ERR, "Could not parse " + HOWDY_DIR + "/config.ini, refusing authentication")
+	syslog.closelog()
+
+
+def _getboolean(section, option, fallback):
+	"""Config read that never raises: a missing section/key uses the
+	fallback, and a present-but-malformed value falls back too, so one
+	bad key cannot crash PAM (issue #73)"""
+	try:
+		return config.getboolean(section, option, fallback=fallback)
+	except ValueError:
+		return fallback
+
+
+def _getint(section, option, fallback):
+	"""_getboolean for integer options"""
+	try:
+		return config.getint(section, option, fallback=fallback)
+	except ValueError:
+		return fallback
 
 
 def _systemctl(user, action):
@@ -72,17 +101,26 @@ def stop_bridge(user):
 def doAuth(pamh):
 	"""Starts authentication in a separate process"""
 
+	# A config that failed to parse at module level cannot supply any
+	# option reliably: refuse cleanly instead of running a scan with
+	# half-missing settings (issue #73)
+	if not config_ok:
+		syslog.openlog("[HOWDY]", 0, syslog.LOG_AUTH)
+		syslog.syslog(syslog.LOG_ERR, "Failure, invalid config.ini")
+		syslog.closelog()
+		return pamh.PAM_AUTHINFO_UNAVAIL
+
 	# Abort if Howdy is disabled
-	if config.getboolean("core", "disabled"):
+	if _getboolean("core", "disabled", False):
 		return pamh.PAM_AUTHINFO_UNAVAIL
 
 	# Abort if we're in a remote SSH env
-	if config.getboolean("core", "ignore_ssh"):
+	if _getboolean("core", "ignore_ssh", True):
 		if "SSH_CONNECTION" in os.environ or "SSH_CLIENT" in os.environ or "SSHD_OPTS" in os.environ:
 			return pamh.PAM_AUTHINFO_UNAVAIL
 
 	# Abort if lid is closed
-	if config.getboolean("core", "ignore_closed_lid"):
+	if _getboolean("core", "ignore_closed_lid", True):
 		if any("closed" in open(f).read() for f in glob.glob("/proc/acpi/button/lid/*/state")):
 			return pamh.PAM_AUTHINFO_UNAVAIL
 
@@ -90,7 +128,7 @@ def doAuth(pamh):
 	syslog.openlog("[HOWDY]", 0, syslog.LOG_AUTH)
 
 	# Alert the user that we are doing face detection
-	if config.getboolean("core", "detection_notice"):
+	if _getboolean("core", "detection_notice", False):
 		pamh.conversation(pamh.Message(pamh.PAM_TEXT_INFO, "Attempting face detection"))
 
 	user = pamh.get_user()
@@ -119,7 +157,7 @@ def doAuth(pamh):
 		# timeout, but a detector-init crash used to be able to hang the
 		# PAM call (and thus every sudo) forever (issue #59). Give the
 		# scan its configured timeout plus startup margin, then give up.
-		scan_timeout = config.getint("video", "timeout", fallback=5)
+		scan_timeout = _getint("video", "timeout", 5)
 		try:
 			status = subprocess.call(
 				["/usr/bin/python3", HOWDY_DIR + "/compare.py", user], env=env,
@@ -132,7 +170,7 @@ def doAuth(pamh):
 
 	# Status 10 means we couldn't find any face models
 	if status == 10:
-		if not config.getboolean("core", "suppress_unknown"):
+		if not _getboolean("core", "suppress_unknown", False):
 			pamh.conversation(pamh.Message(pamh.PAM_ERROR_MSG, "No face model known"))
 
 		syslog.syslog(syslog.LOG_NOTICE, "Failure, no face model known")
@@ -141,7 +179,7 @@ def doAuth(pamh):
 
 	# Status 14 means the face model exists but could not be read/parsed
 	elif status == 14:
-		if not config.getboolean("core", "suppress_unknown"):
+		if not _getboolean("core", "suppress_unknown", False):
 			pamh.conversation(pamh.Message(pamh.PAM_ERROR_MSG, "Corrupt face model, please run: sudo howdy add"))
 
 		syslog.syslog(syslog.LOG_ERR, "Failure, corrupt face model for user " + user)
@@ -177,7 +215,7 @@ def doAuth(pamh):
 	# Status 0 is a successful exit
 	elif status == 0:
 		# Show the success message if it isn't suppressed
-		if not config.getboolean("core", "no_confirmation"):
+		if not _getboolean("core", "no_confirmation", False):
 			pamh.conversation(pamh.Message(pamh.PAM_TEXT_INFO, "Identified face as " + user))
 
 		syslog.syslog(syslog.LOG_INFO, "Login approved")
