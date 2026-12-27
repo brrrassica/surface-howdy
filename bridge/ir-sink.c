@@ -111,6 +111,8 @@ int main(int argc, char **argv)
 		off = 0;
 		while (off < (size_t)FRAME_SIZE) {
 			got = read(0, frame + off, FRAME_SIZE - off);
+			if (got < 0 && errno == EINTR)
+				continue;
 			if (got <= 0) {
 				if (got == 0 && off == 0)
 					goto done;  /* clean EOF */
@@ -133,6 +135,11 @@ int main(int argc, char **argv)
 			return 1;
 		}
 		idx = buf.index;
+		if (idx < 0 || idx >= nbufs ||
+		    bufs[idx].length < (size_t)FRAME_SIZE) {
+			fprintf(stderr, "ir-sink: bad DQBUF index/length\n");
+			return 1;
+		}
 		memcpy(bufs[idx].start, frame, FRAME_SIZE);
 		memset(&buf, 0, sizeof(buf));
 		buf.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
