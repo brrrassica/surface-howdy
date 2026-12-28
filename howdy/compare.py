@@ -136,6 +136,13 @@ except Exception as err:
 if len(models) < 1:
 	sys.exit(10)
 
+# A model entry can parse but hold an empty "data" list (failed or
+# interrupted `howdy add`, hand-edited file). That passes the len(models)
+# check but leaves `encodings` empty, so the first match below would
+# raise instead of reporting a clean status (issue #72)
+if not encodings:
+	sys.exit(14)
+
 # Read config from disk
 config = configparser.ConfigParser()
 config.read(PATH + "/config.ini")
