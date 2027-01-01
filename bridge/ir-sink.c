@@ -32,7 +32,7 @@ static int xioctl(int fd, unsigned long req, void *arg)
 int main(int argc, char **argv)
 {
 	const char *dev = argc > 1 ? argv[1] : "/dev/video20";
-	int fd, nbufs, i, idx;
+	int fd, nbufs, i, idx, ret = 0;
 	struct v4l2_format fmt;
 	struct v4l2_requestbuffers req;
 	struct v4l2_buffer buf;
@@ -70,8 +70,17 @@ int main(int argc, char **argv)
 	}
 	nbufs = req.count;
 	fprintf(stderr, "ir-sink: %d output buffers\n", nbufs);
+	if (nbufs <= 0) {
+		fprintf(stderr, "ir-sink: driver returned %d buffers, aborting\n",
+			nbufs);
+		return 1;
+	}
 
 	bufs = calloc(nbufs, sizeof(*bufs));
+	if (!bufs) {
+		fprintf(stderr, "ir-sink: out of memory for buffer table\n");
+		return 1;
+	}
 	for (i = 0; i < nbufs; i++) {
 		memset(&buf, 0, sizeof(buf));
 		buf.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
@@ -107,6 +116,11 @@ int main(int argc, char **argv)
 	}
 
 	frame = malloc(FRAME_SIZE);
+	if (!frame) {
+		fprintf(stderr, "ir-sink: out of memory for staging buffer\n");
+		ret = 1;
+		goto done;
+	}
 	for (;;) {
 		off = 0;
 		while (off < (size_t)FRAME_SIZE) {
@@ -157,5 +171,5 @@ done:
 	xioctl(fd, VIDIOC_STREAMOFF, &i);
 	close(fd);
 	free(frame);
-	return 0;
+	return ret;
 }
