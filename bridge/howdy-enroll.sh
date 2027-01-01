@@ -7,8 +7,13 @@
 # only for the duration of the enrollment.
 set -eu
 
-REAL_USER="${SUDO_USER:-$(id -un 1000 2>/dev/null || echo '')}"
-[ -n "$REAL_USER" ] || { echo "Cannot determine invoking user." >&2; exit 1; }
+# Same no-UID-1000-guess rule as install.sh/uninstall.sh (issue #79).
+REAL_USER="${SUDO_USER:-${TARGET_USER:-}}"
+[ -n "$REAL_USER" ] || {
+	echo "Cannot determine target user." >&2
+	echo "Run via sudo (so SUDO_USER is set), or pass TARGET_USER=<username>." >&2
+	exit 1
+}
 
 MACHINE=--machine="$REAL_USER@.host"
 cleanup() {

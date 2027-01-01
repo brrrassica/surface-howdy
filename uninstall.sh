@@ -7,8 +7,12 @@ if [ "$(id -u)" -ne 0 ]; then
 	exit 1
 fi
 
-REAL_USER="${SUDO_USER:-$(id -un 1000 2>/dev/null || echo '')}"
-[ -n "$REAL_USER" ] || { echo "Cannot determine invoking user (SUDO_USER)." >&2; exit 1; }
+REAL_USER="${SUDO_USER:-${TARGET_USER:-}}"
+[ -n "$REAL_USER" ] || {
+	echo "Cannot determine target user." >&2
+	echo "Run via sudo (so SUDO_USER is set), or pass TARGET_USER=<username>." >&2
+	exit 1
+}
 REAL_HOME=$(getent passwd "$REAL_USER" | cut -d: -f6)
 [ -n "$REAL_HOME" ] || { echo "Cannot determine home directory for user: $REAL_USER" >&2; exit 1; }
 

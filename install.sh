@@ -18,8 +18,18 @@ if [ "$(id -u)" -ne 0 ]; then
 	exit 1
 fi
 
-REAL_USER="${SUDO_USER:-$(id -un 1000 2>/dev/null || echo '')}"
-[ -n "$REAL_USER" ] || { echo "Cannot determine invoking user (SUDO_USER)."; exit 1; }
+# Target user: normally the sudo invoker. Deliberately no UID-1000 guess:
+# when SUDO_USER is absent (su -, direct root shell, CI) the desktop user
+# is unknown and this script grants sudoers access, adjusts groups and
+# writes into the target's home, so guessing could modify the wrong
+# account silently (issue #79). Pass TARGET_USER=<name> explicitly for
+# root-session installs.
+REAL_USER="${SUDO_USER:-${TARGET_USER:-}}"
+[ -n "$REAL_USER" ] || {
+	echo "Cannot determine target user." >&2
+	echo "Run via sudo (so SUDO_USER is set), or pass TARGET_USER=<username>." >&2
+	exit 1
+}
 REAL_HOME=$(getent passwd "$REAL_USER" | cut -d: -f6)
 # A failed lookup (SSSD/LDAP hiccup, unknown uid) would otherwise leave
 # REAL_HOME empty and silently create root-owned paths outside any home.
@@ -175,7 +185,9 @@ else
 	install -m644 "$REPO_DIR/systemd/user/howdy-camera-bridge.service" \
 		"$REAL_HOME/.config/systemd/user/howdy-camera-bridge.service"
 fi
-chown -R "$REAL_USER":"$REAL_USER" "$REAL_HOME/.config/systemd/user"
+	# Trailing colon: chown uses the user's login group instead of
+	# assuming a group named like the user (issue #75).
+	chown -R "$REAL_USER:" "$REAL_HOME/.config/systemd/user"
 
 # Deliberately NOT enabled: pam.py starts/stops the unit on demand.
 # Non-fatal like uninstall.sh: a missing/unreachable user manager (e.g.
@@ -298,7 +310,9 @@ if [ ! -f "$REAL_HOME/.config/howdy/config.ini" ]; then
 		sed -i 's|^dark_threshold = .*|dark_threshold = 60|' \
 			"$REAL_HOME/.config/howdy/config.ini"
 	fi
-	chown -R "$REAL_USER":"$REAL_USER" "$REAL_HOME/.config/howdy"
+	# Trailing colon: chown uses the user's login group instead of
+	# assuming a group named like the user (issue #75).
+	chown -R "$REAL_USER:" "$REAL_HOME/.config/howdy"
 fi
 
 # The lock screen (omarchy-shell) runs PAM as the *user*, so Howdy's
