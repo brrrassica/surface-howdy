@@ -1628,15 +1628,24 @@ static int ov7251_probe(struct i2c_client *client)
 
 	pm_runtime_set_autosuspend_delay(&client->dev, 1000);
 	pm_runtime_use_autosuspend(&client->dev);
-	pm_runtime_put_autosuspend(&client->dev);
 
 	ret = v4l2_async_register_subdev(&ov7251->sd);
 	if (ret < 0) {
 		dev_err(dev, "could not register v4l2 device\n");
-		goto free_entity;
+		goto err_pm_runtime;
 	}
 
 	ov7251_init_state(&ov7251->sd, NULL);
+
+	/*
+	 * Drop the probe reference only after the subdev is registered: on
+	 * the error paths above runtime PM is still holding the reference
+	 * taken with get_noresume, so err_pm_runtime can unwind it exactly
+	 * (disable + put_noidle + power off). Releasing it earlier left the
+	 * device with runtime PM enabled and autosuspend armed on a failed
+	 * probe, since remove() never runs in that case (issue #74).
+	 */
+	pm_runtime_put_autosuspend(&client->dev);
 
 	return 0;
 
