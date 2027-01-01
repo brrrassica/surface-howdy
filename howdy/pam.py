@@ -61,6 +61,19 @@ def _getint(section, option, fallback):
 		return fallback
 
 
+def _lid_state(path):
+	"""Read one lid state file, or return '' when it cannot be read: the
+	file can vanish or be momentarily unreadable between glob() and
+	open() (ACPI driver rebind/suspend race), and that transient procfs
+	hiccup must not fail authentication for every sudo/login (issue #80).
+	An unreadable lid counts as open."""
+	try:
+		with open(path) as f:
+			return f.read()
+	except OSError:
+		return ""
+
+
 def _systemctl(user, action):
 	"""Start/stop the user's camera bridge. Works when called as root
 	(machine interface) and when called as the user (plain --user)."""
@@ -121,7 +134,7 @@ def doAuth(pamh):
 
 	# Abort if lid is closed
 	if _getboolean("core", "ignore_closed_lid", True):
-		if any("closed" in open(f).read() for f in glob.glob("/proc/acpi/button/lid/*/state")):
+		if any("closed" in _lid_state(f) for f in glob.glob("/proc/acpi/button/lid/*/state")):
 			return pamh.PAM_AUTHINFO_UNAVAIL
 
 	# Set up syslog
