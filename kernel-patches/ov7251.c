@@ -852,6 +852,7 @@ static int ov7251_s_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct ov7251 *ov7251 = container_of(ctrl->handler,
 					     struct ov7251, ctrls);
+	s32 exposure_old = ov7251->exposure->val;
 	int ret;
 
 	/* If VBLANK is altered we need to update exposure to compensate */
@@ -860,12 +861,16 @@ static int ov7251_s_ctrl(struct v4l2_ctrl *ctrl)
 
 		exposure_max = ov7251->current_mode->height + ctrl->val -
 			       OV7251_INTEGRATION_MARGIN;
+		/*
+		 * The range default must stay the mode default: passing the
+		 * (transient) clamped current value here would permanently
+		 * drift the control default after every VBLANK change.
+		 */
 		__v4l2_ctrl_modify_range(ov7251->exposure,
 					 ov7251->exposure->minimum,
 					 exposure_max,
 					 ov7251->exposure->step,
-					 min(ov7251->exposure->val,
-					     exposure_max));
+					 ov7251->current_mode->exposure_def);
 	}
 
 	/* v4l2_ctrl_lock() locks our mutex */
@@ -893,6 +898,16 @@ static int ov7251_s_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_VBLANK:
 		ret = ov7251_vts_configure(ov7251, ctrl->val);
+		/*
+		 * If the exposure control was clamped to the new limit
+		 * above, the hardware still holds the old, now-too-large
+		 * exposure, stretching the frame and desynchronizing the
+		 * strobe span; re-apply the clamped value so the register
+		 * matches the control (issue #78).
+		 */
+		if (!ret && ov7251->exposure->val != exposure_old)
+			ret = ov7251_set_exposure(ov7251,
+						  ov7251->exposure->val);
 		if (!ret && ov7251->strobe->val)
 			ret = ov7251_set_strobe_span(ov7251);
 		break;
@@ -1092,6 +1107,16 @@ static int ov7251_set_format(struct v4l2_subdev *sd,
 		if (ret < 0)
 			goto exit;
 
+		/*
+		 * modify_range only clamps the current value into the new
+		 * bounds; apply the new mode's default so a format-only
+		 * change does not keep streaming with the previous mode's
+		 * frame length (issue #77).
+		 */
+		ret = __v4l2_ctrl_s_ctrl(ov7251->vblank, vblank_def);
+		if (ret < 0)
+			goto exit;
+
 		ov7251->current_mode = new_mode;
 	}
 
@@ -1244,6 +1269,7 @@ static int ov7251_set_frame_interval(struct v4l2_subdev *subdev,
 {
 	struct ov7251 *ov7251 = to_ov7251(subdev);
 	const struct ov7251_mode_info *new_mode;
+	int vblank_max, vblank_def;
 	int ret = 0;
 
 	/*
@@ -1269,6 +1295,26 @@ static int ov7251_set_frame_interval(struct v4l2_subdev *subdev,
 			goto exit;
 
 		ret = __v4l2_ctrl_s_ctrl(ov7251->gain, 16);
+		if (ret < 0)
+			goto exit;
+
+		/*
+		 * A frame-interval-only change can still switch the mode
+		 * (the modes differ only in fps), so VBLANK must be
+		 * re-ranged AND re-defaulted like ov7251_set_format() does;
+		 * otherwise VTS keeps the previous mode's frame length and
+		 * the requested frame rate is never actually applied
+		 * (issues #71 and #77).
+		 */
+		vblank_max = OV7251_TIMING_MAX_VTS - new_mode->height;
+		vblank_def = new_mode->vts - new_mode->height;
+		ret = __v4l2_ctrl_modify_range(ov7251->vblank,
+					       OV7251_TIMING_MIN_VTS,
+					       vblank_max, 1, vblank_def);
+		if (ret < 0)
+			goto exit;
+
+		ret = __v4l2_ctrl_s_ctrl(ov7251->vblank, vblank_def);
 		if (ret < 0)
 			goto exit;
 
